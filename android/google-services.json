@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "418040829843",
+    "project_id": "book-d-up",
+    "storage_bucket": "book-d-up.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:418040829843:android:3e821106f40cf396d2fa66",
+        "android_client_info": {
+          "package_name": "com.bookdup.bookdup"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAk02d1_ukq6nbZ6GKxsWd2uwqLkiv_MpM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
