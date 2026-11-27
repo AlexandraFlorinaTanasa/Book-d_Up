@@ -1,0 +1,535 @@
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../models/book.dart';
+import '../models/experiment_models.dart';
+import '../services/experiment_session_controller.dart';
+import '../services/local_book_service.dart';
+
+class SwipeExperimentScreen extends StatefulWidget {
+  final int? bookLimit;
+  final VoidCallback? onCompleted;
+
+  const SwipeExperimentScreen({
+    super.key,
+    this.bookLimit,
+    this.onCompleted,
+  });
+
+  @override
+  State<SwipeExperimentScreen> createState() => _SwipeExperimentScreenState();
+}
+
+class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
+  final ExperimentSessionController _sessionController =
+  ExperimentSessionController();
+  final LocalBookService _bookService = LocalBookService();
+  final ScrollController _scrollController = ScrollController();
+
+  List<Book> _books = [];
+  List<Book> _matches = [];
+  final Map<String, bool> _decisions = {};
+  int _index = 0;
+  bool _loading = true;
+  bool _busy = false;
+  double _dx = 0;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _refreshSwipeMatches() {
+    if (!mounted) return;
+    final matchedIds = _decisions.entries
+        .where((e) => e.value == true)
+        .map((e) => e.key)
+        .toSet();
+
+    setState(() {
+      _matches = _books
+          .where((b) => b.stringId.isNotEmpty && matchedIds.contains(b.stringId))
+          .toList();
+    });
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final items = await _bookService.getExperimentalBooks(
+        limit: widget.bookLimit,
+      );
+      if (!mounted) return;
+
+      // Resetează deciziile anterioare (ex. din List) la intrarea pe Swipe.
+      _decisions.clear();
+      for (final b in items) {
+        b.isMatched = false;
+      }
+
+      setState(() {
+        _books = items;
+        _matches = [];
+        _index = 0;
+        _dx = 0;
+        _loading = false;
+      });
+
+      if (_books.isNotEmpty) {
+        _sessionController.startDecisionTimer(_books.first.stringId);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Eroare la încărcare: $e';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _openUrl(Book book) async {
+    final raw = (book.url ?? '').trim();
+    final uri = Uri.tryParse(raw);
+    if (raw.isEmpty ||
+        uri == null ||
+        !(uri.scheme == 'http' || uri.scheme == 'https') ||
+        !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Linkul de cumpărare nu este disponibil.')),
+      );
+    }
+  }
+
+  Future<void> _decide(bool matched) async {
+    if (_busy || _index >= _books.length) return;
+    setState(() => _busy = true);
+
+    final book = _books[_index];
+    try {
+      if (_sessionController.activeBookId != book.stringId) {
+        _sessionController.startDecisionTimer(book.stringId);
+      }
+
+      if (book.stringId.isNotEmpty) {
+        _decisions[book.stringId] = matched;
+      }
+      book.isMatched = matched;
+
+      await _bookService.markAsSwiped(book.stringId, matched);
+      await _sessionController.recordDecision(
+        book: book,
+        interfaceType: ExperimentInterfaceType.swipe,
+        isMatched: matched,
+      );
+
+      if (!mounted) return;
+      _refreshSwipeMatches();
+
+      final next = _index + 1;
+      setState(() {
+        _index = next;
+        _dx = 0;
+        _busy = false;
+      });
+
+      if (_scrollController.hasClients) {
+        _scrollController.jumpTo(0);
+      }
+
+      if (next < _books.length) {
+        _sessionController.startDecisionTimer(_books[next].stringId);
+      } else {
+        widget.onCompleted?.call();
+      }
+    } finally {
+      if (mounted && _busy) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  Widget _miniCoverWidget(BuildContext context, Book book) {
+    final theme = Theme.of(context);
+    final cover = (book.coverUrl ?? '').trim();
+
+    Widget fallback() => Container(
+      width: 48,
+      height: 68,
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.menu_book_rounded,
+        size: 24,
+        color: theme.colorScheme.onSurface.withValues(alpha: 0.45),
+      ),
+    );
+
+    if (cover.isEmpty) return fallback();
+
+    final image = (cover.startsWith('http://') || cover.startsWith('https://'))
+        ? Image.network(
+      cover,
+      width: 48,
+      height: 68,
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) => fallback(),
+    )
+        : Image.asset(
+      cover,
+      width: 48,
+      height: 68,
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) => fallback(),
+    );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: image,
+    );
+  }
+
+  void _openMatchesSheet() {
+    _refreshSwipeMatches();
+
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Match-uri (${_matches.length})',
+              style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const Divider(),
+            if (_matches.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: Text('Niciun match încă.')),
+              )
+            else
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: _matches.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (_, i) {
+                    final b = _matches[i];
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: _miniCoverWidget(ctx, b),
+                      title: Text(b.title),
+                      subtitle: Text(b.author),
+                      trailing: FilledButton.tonal(
+                        onPressed: () => _openUrl(b),
+                        child: const Text('Cumpără'),
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _coverWidget(BuildContext context, Book book) {
+    final theme = Theme.of(context);
+    final cover = (book.coverUrl ?? '').trim();
+
+    Widget fallback() => Container(
+      height: 220,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.menu_book_rounded,
+        size: 52,
+        color: theme.colorScheme.onSurface.withValues(alpha: 0.45),
+      ),
+    );
+
+    if (cover.isEmpty) return fallback();
+
+    final image = (cover.startsWith('http://') || cover.startsWith('https://'))
+        ? Image.network(
+      cover,
+      height: 220,
+      width: double.infinity,
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => fallback(),
+    )
+        : Image.asset(
+      cover,
+      height: 220,
+      width: double.infinity,
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => fallback(),
+    );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+        padding: const EdgeInsets.all(8),
+        child: image,
+      ),
+    );
+  }
+
+  Widget _metaRow(BuildContext context, String emoji, String label, String? val) {
+    final text = (val ?? '').trim();
+    if (text.isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text.rich(
+        TextSpan(
+          style: Theme.of(context).textTheme.bodyMedium,
+          children: [
+            TextSpan(
+              text: '$emoji $label: ',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            TextSpan(text: text),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCard(BuildContext context, Book book, int cardNumber) {
+    final theme = Theme.of(context);
+    final bool? decision = _decisions[book.stringId];
+    final String? status = decision == true
+        ? 'Interesat'
+        : (decision == false ? 'Respins' : null);
+
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: theme.colorScheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SingleChildScrollView(
+        controller: _scrollController,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('#$cardNumber', style: theme.textTheme.labelMedium),
+                if (status != null)
+                  Chip(
+                    label: Text(status),
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            _coverWidget(context, book),
+            const SizedBox(height: 12),
+            Text(
+              book.title,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            if (book.author.trim().isNotEmpty)
+              Text(
+                book.author.trim(),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            if (book.rating != null) ...[
+              const SizedBox(height: 6),
+              Text('⭐ ${book.rating}'),
+            ],
+            if ((book.description ?? '').trim().isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(book.description!.trim()),
+            ],
+            if ((book.tagline ?? '').trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                '„${book.tagline!.trim()}”',
+                style: const TextStyle(fontStyle: FontStyle.italic),
+              ),
+            ],
+            if ((book.bio ?? '').trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(book.bio!.trim()),
+            ],
+            const SizedBox(height: 12),
+            _metaRow(context, '✨', 'Vibe', book.vibe),
+            _metaRow(context, '💞', 'Tip relație', book.relationshipType),
+            _metaRow(context, '🌹', 'Limbaj al iubirii', book.loveLanguage),
+            if (book.greenFlags.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Green flags',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.green,
+                ),
+              ),
+              ...book.greenFlags.map((f) => Text('• $f')),
+            ],
+            if (book.redFlags.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Red flags',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.redAccent,
+                ),
+              ),
+              ...book.redFlags.map((f) => Text('• $f')),
+            ],
+            if ((book.icebreaker ?? '').trim().isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(book.icebreaker!.trim()),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null) {
+      return Center(child: Text(_error!));
+    }
+    if (_books.isEmpty) {
+      return const Center(child: Text('Nu există cărți.'));
+    }
+    if (_index >= _books.length) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Setul de swipe s-a încheiat.'),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: _openMatchesSheet,
+              child: Text('Match-uri (${_matches.length})'),
+            ),
+            if (widget.onCompleted != null) ...[
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: widget.onCompleted,
+                child: const Text('Continuă'),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    final book = _books[_index];
+    final bool? activeDecision = _decisions[book.stringId];
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('$_index / ${_books.length}'),
+                TextButton.icon(
+                  onPressed: _openMatchesSheet,
+                  icon: const Icon(Icons.favorite, size: 16),
+                  label: Text('Match-uri (${_matches.length})'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: GestureDetector(
+                onHorizontalDragUpdate: (d) {
+                  if (!_busy) setState(() => _dx += d.delta.dx);
+                },
+                onHorizontalDragEnd: (d) {
+                  if (_busy) return;
+                  if (_dx > 110) {
+                    _decide(true);
+                  } else if (_dx < -110) {
+                    _decide(false);
+                  } else {
+                    setState(() => _dx = 0);
+                  }
+                },
+                child: Transform.translate(
+                  offset: Offset(_dx, 0),
+                  child: Transform.rotate(
+                    angle: (_dx / 450).clamp(-0.2, 0.2),
+                    child: _buildCard(context, book, _index),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _busy ? null : () => _decide(false),
+                    child: Text(activeDecision == false ? 'Respins' : 'Respinge'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _busy ? null : () => _decide(true),
+                    child: Text(activeDecision == true ? 'Interesat' : 'Match'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
