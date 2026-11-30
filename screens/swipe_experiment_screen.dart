@@ -8,11 +8,13 @@ import '../services/local_book_service.dart';
 class SwipeExperimentScreen extends StatefulWidget {
   final int? bookLimit;
   final VoidCallback? onCompleted;
+  final bool enableGenreRecommendation;
 
   const SwipeExperimentScreen({
     super.key,
     this.bookLimit,
     this.onCompleted,
+    this.enableGenreRecommendation = false,
   });
 
   @override
@@ -58,6 +60,58 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
           .where((b) => b.stringId.isNotEmpty && matchedIds.contains(b.stringId))
           .toList();
     });
+  }
+
+  /// Calculează ponderea fiecărui gen din cărțile marcate cu Match în sesiunea curentă.
+  Map<String, int> _buildGenreWeights(List<Book> matchedBooks) {
+    final Map<String, int> weights = {};
+    for (final book in matchedBooks) {
+      for (final rawGenre in book.genres) {
+        final genre = rawGenre.trim().toLowerCase();
+        if (genre.isNotEmpty) {
+          weights[genre] = (weights[genre] ?? 0) + 1;
+        }
+      }
+    }
+    return weights;
+  }
+
+  /// Scorul unei cărți pe baza potrivirii genurilor cu profilul de Match-uri.
+  double _genreScoreForBook(Book book, Map<String, int> genreWeights) {
+    if (genreWeights.isEmpty || book.genres.isEmpty) return 0.0;
+
+    int matchedWeightSum = 0;
+    for (final rawGenre in book.genres) {
+      final genre = rawGenre.trim().toLowerCase();
+      matchedWeightSum += genreWeights[genre] ?? 0;
+    }
+
+    // Împărțim la numărul de genuri pentru a nu favoriza automat cărțile cu multe etichete.
+    return matchedWeightSum / book.genres.length;
+  }
+
+  /// Reordonează doar cărțile rămase după indexul curent, păstrând stabilitatea la egalitate.
+  List<Book> _reorderRemainingByGenres(
+      List<Book> remaining,
+      List<Book> matchedBooks,
+      ) {
+    if (remaining.length <= 1 || matchedBooks.isEmpty) {
+      return remaining;
+    }
+
+    final weights = _buildGenreWeights(matchedBooks);
+    if (weights.isEmpty) return remaining;
+
+    final indexed = remaining.asMap().entries.toList();
+    indexed.sort((a, b) {
+      final scoreA = _genreScoreForBook(a.value, weights);
+      final scoreB = _genreScoreForBook(b.value, weights);
+      final byScore = scoreB.compareTo(scoreA);
+      if (byScore != 0) return byScore;
+      return a.key.compareTo(b.key);
+    });
+
+    return indexed.map((entry) => entry.value).toList();
   }
 
   Future<void> _load() async {
@@ -138,7 +192,20 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
       _refreshSwipeMatches();
 
       final next = _index + 1;
+      List<Book> updatedBooks = _books;
+
+      if (widget.enableGenreRecommendation && next < _books.length - 1) {
+        final alreadySeen = _books.sublist(0, next);
+        final remaining = _books.sublist(next);
+        final reorderedRemaining = _reorderRemainingByGenres(
+          remaining,
+          _matches,
+        );
+        updatedBooks = [...alreadySeen, ...reorderedRemaining];
+      }
+
       setState(() {
+        _books = updatedBooks;
         _index = next;
         _dx = 0;
         _busy = false;
