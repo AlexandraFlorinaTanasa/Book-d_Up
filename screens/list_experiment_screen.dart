@@ -3,12 +3,13 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/book.dart';
 import '../models/experiment_models.dart';
 import '../services/experiment_session_controller.dart';
+import '../services/experimental_book_set_builder.dart';
 import '../services/local_book_service.dart';
 
 /// Ecranul de listă (ListExperimentScreen): afișează câte un card complet
-/// pentru fiecare carte din catalog, numerotat de la 0, cu starea
-/// "Interesat" / "Respins", istoric de match-uri și link de cumpărare.
-/// Când o carte este respinsă, se șterge din istoric și nu mai poate fi cumpărată.
+/// pentru fiecare carte din setul alocat, numerotat de la 0, cu starea
+/// "Interesat" / "Respins", istoric de match-uri, link de cumpărare și
+/// sarcina finală de alegere a unei singure cărți dintre Match-uri.
 class ListExperimentScreen extends StatefulWidget {
   final int? bookLimit;
   final VoidCallback? onCompleted;
@@ -24,6 +25,8 @@ class ListExperimentScreen extends StatefulWidget {
 }
 
 class _ListExperimentScreenState extends State<ListExperimentScreen> {
+  static const int minMatchesForFinalChoice = 2;
+
   final ExperimentSessionController _sessionController =
   ExperimentSessionController();
   final LocalBookService _bookService = LocalBookService();
@@ -31,6 +34,7 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
   List<Book> _books = [];
   List<Book> _matchHistory = [];
   final Map<String, bool> _decisionsByBookId = {};
+  String? _selectedPurchaseBookId;
   bool _isLoading = true;
   String? _errorMessage;
 
@@ -63,6 +67,19 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
     });
   }
 
+  bool _hasEvaluatedAllBooks() {
+    if (_books.isEmpty) return false;
+    return _books.every((b) => _decisionsByBookId.containsKey(b.stringId));
+  }
+
+  List<Book> _matchedBooksForFinalChoice() {
+    return _books
+        .where(
+          (b) => b.stringId.isNotEmpty && _decisionsByBookId[b.stringId] == true,
+    )
+        .toList();
+  }
+
   Future<void> _loadBooks() async {
     setState(() {
       _isLoading = true;
@@ -70,13 +87,17 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
     });
 
     try {
-      final items = await _bookService.getExperimentalBooks(
-        limit: widget.bookLimit,
+      final perSet = (widget.bookLimit != null && widget.bookLimit! > 0)
+          ? widget.bookLimit!
+          : ExperimentalBookSetBuilder.targetSetSize;
+
+      final items = await _bookService.getExperimentalBooksForInterface(
+        interfaceType: ExperimentInterfaceType.list,
+        perSetCount: perSet,
       );
       if (!mounted) return;
 
-      // Resetează stările de match/respingere la intrarea pe ecranul de listă
-      // (de exemplu după parcurgerea modului Swipe).
+      // Resetează stările de match/respingere și selecția finală la intrarea pe listă.
       _decisionsByBookId.clear();
       for (final b in items) {
         b.isMatched = false;
@@ -85,6 +106,7 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
       setState(() {
         _books = items;
         _matchHistory = [];
+        _selectedPurchaseBookId = null;
         _isLoading = false;
       });
     } catch (e) {
@@ -141,6 +163,9 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
 
     if (!isMatched) {
       _matchHistory.removeWhere((item) => item.stringId == book.stringId);
+      if (_selectedPurchaseBookId == book.stringId) {
+        _selectedPurchaseBookId = null;
+      }
     }
     setState(() {});
 
@@ -155,6 +180,96 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
       isMatched: isMatched,
     );
     _refreshMatchHistory();
+  }
+
+  Widget _buildFinalPurchaseChoiceCard(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final allEvaluated = _hasEvaluatedAllBooks();
+    final matchedBooks = _matchedBooksForFinalChoice();
+    final hasEnoughMatches = matchedBooks.length >= minMatchesForFinalChoice;
+    final canSelectFinalBook = allEvaluated && hasEnoughMatches;
+    final validSelectedId =
+    matchedBooks.any((b) => b.stringId == _selectedPurchaseBookId)
+        ? _selectedPurchaseBookId
+        : null;
+    final canContinue = canSelectFinalBook && validSelectedId != null;
+
+    String helperMessage;
+    if (!allEvaluated) {
+      final evaluatedCount =
+          _books.where((b) => _decisionsByBookId.containsKey(b.stringId)).length;
+      helperMessage =
+      'Evaluează mai întâi toate cărțile din listă ($evaluatedCount/${_books.length}) și marchează cel puțin $minMatchesForFinalChoice cărți cu Match.';
+    } else if (!hasEnoughMatches) {
+      helperMessage =
+      'Ai marcat ${matchedBooks.length} cărți cu Match. Marchează cel puțin $minMatchesForFinalChoice cărți cu Match pentru a alege cartea pe care ai cumpăra-o.';
+    } else {
+      helperMessage =
+      'Ai ales ${matchedBooks.length} cărți cu Match. Selectează o singură carte pe care ai cumpăra-o pentru a putea continua.';
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(top: 4, bottom: 16),
+      elevation: 0,
+      color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colorScheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Alege cartea pe care ai cumpăra-o',
+              style: textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              helperMessage,
+              style: textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurface.withValues(alpha: 0.75),
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: validSelectedId,
+              isExpanded: true,
+              hint: const Text('Selectează o carte dintre Match-uri'),
+              items: canSelectFinalBook
+                  ? matchedBooks
+                  .map(
+                    (b) => DropdownMenuItem<String>(
+                  value: b.stringId,
+                  child: Text(
+                    b.author.trim().isNotEmpty
+                        ? '${b.title} — ${b.author.trim()}'
+                        : b.title,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              )
+                  .toList()
+                  : const [],
+              onChanged: canSelectFinalBook
+                  ? (value) => setState(() => _selectedPurchaseBookId = value)
+                  : null,
+            ),
+            if (widget.onCompleted != null) ...[
+              const SizedBox(height: 14),
+              FilledButton(
+                onPressed: canContinue ? widget.onCompleted : null,
+                child: const Text('Continuă'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   void _showMatchHistorySheet() {
@@ -747,6 +862,16 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
       );
     }
 
+    final allEvaluated = _hasEvaluatedAllBooks();
+    final matchedBooks = _matchedBooksForFinalChoice();
+    final hasEnoughMatches = matchedBooks.length >= minMatchesForFinalChoice;
+    final canSelectFinalBook = allEvaluated && hasEnoughMatches;
+    final validSelectedId =
+    matchedBooks.any((b) => b.stringId == _selectedPurchaseBookId)
+        ? _selectedPurchaseBookId
+        : null;
+    final canContinue = canSelectFinalBook && validSelectedId != null;
+
     return SafeArea(
       child: Column(
         children: [
@@ -771,7 +896,7 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
                     ),
                     if (widget.onCompleted != null)
                       TextButton(
-                        onPressed: widget.onCompleted,
+                        onPressed: canContinue ? widget.onCompleted : null,
                         child: const Text('Continuă'),
                       ),
                   ],
@@ -782,8 +907,12 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
           Expanded(
             child: ListView.builder(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-              itemCount: _books.length,
+              itemCount: _books.length + 1,
               itemBuilder: (context, index) {
+                if (index == _books.length) {
+                  return _buildFinalPurchaseChoiceCard(context);
+                }
+
                 final book = _books[index];
                 final bool? decision = _decisionsByBookId[book.stringId];
 
