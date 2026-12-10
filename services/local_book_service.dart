@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/book.dart';
+import '../models/experiment_models.dart';
+import 'experimental_book_set_builder.dart';
 
 class LocalBookService {
   LocalBookService._internal();
@@ -79,9 +81,9 @@ class LocalBookService {
     return List<Book>.unmodifiable(_books);
   }
 
-  List<Book> get books => List.unmodifiable(_books);
+  List<Book> get books => List<Book>.unmodifiable(_books);
 
-  List<Book> getAllBooks() => List.unmodifiable(_books);
+  List<Book> getAllBooks() => List<Book>.unmodifiable(_books);
 
   List<Book> getMatchedBooks() => _books.where((b) => b.isMatched).toList();
 
@@ -133,6 +135,42 @@ class LocalBookService {
 
     await prefs.setStringList(_keyMatchedIds, matchedIds);
     await prefs.setStringList(_keyMatchHistoryIds, _matchHistoryIds);
+  }
+
+  /// Returnează setul disjunct (Set A sau Set B) alocat interfeței curente
+  /// pentru participantul activ, echilibrat ca genuri (implicit 25 cărți/set).
+  Future<List<Book>> getExperimentalBooksForInterface({
+    required ExperimentInterfaceType interfaceType,
+    String? participantId,
+    int perSetCount = ExperimentalBookSetBuilder.targetSetSize,
+  }) async {
+    if (!_isLoaded || _books.isEmpty) {
+      await loadBooks();
+    }
+
+    final effectiveId = (participantId != null && participantId.trim().isNotEmpty)
+        ? participantId.trim()
+        : await getCurrentParticipantId();
+
+    final sets = ExperimentalBookSetBuilder.buildBalancedSets(
+      _books,
+      perSetCount: perSetCount,
+    );
+
+    final assignedSetId = interfaceType == ExperimentInterfaceType.swipe
+        ? ExperimentalBookSetBuilder.assignSetForSwipe(effectiveId)
+        : ExperimentalBookSetBuilder.assignSetForList(effectiveId);
+
+    final selectedBooks = assignedSetId == ExperimentBookSetId.setA
+        ? sets.setA
+        : sets.setB;
+
+    // Resetăm starea locală de match pe setul proaspăt încărcat pentru condiția curentă
+    for (final book in selectedBooks) {
+      book.isMatched = false;
+    }
+
+    return List<Book>.unmodifiable(selectedBooks);
   }
 
   Future<List<Book>> getExperimentalBooks({int? limit}) async {
