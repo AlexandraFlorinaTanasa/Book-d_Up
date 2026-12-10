@@ -21,6 +21,7 @@ class ExperimentSessionController extends ChangeNotifier {
   final Stopwatch _decisionStopwatch = Stopwatch();
   final List<DecisionEventRecord> _decisionEvents = [];
   final Map<ExperimentInterfaceType, InterfaceQuestionnaireScore> _scores = {};
+  final Map<ExperimentInterfaceType, String> _selectedPurchaseBookIds = {};
 
   String _participantId = '';
   ExperimentSequence _sequence = ExperimentSequence.swipeFirst;
@@ -37,6 +38,14 @@ class ExperimentSessionController extends ChangeNotifier {
 
   Map<ExperimentInterfaceType, InterfaceQuestionnaireScore> get scores =>
       Map.unmodifiable(_scores);
+
+  Map<ExperimentInterfaceType, String> get selectedPurchaseBookIds =>
+      Map.unmodifiable(_selectedPurchaseBookIds);
+
+  /// Returnează ID-ul cărții alese final pentru cumpărare într-o anumită interfață.
+  String? getSelectedPurchaseBookId(ExperimentInterfaceType interfaceType) {
+    return _selectedPurchaseBookIds[interfaceType];
+  }
 
   /// Interfața activă în pasul curent al secvenței (sau null în afara ecranelor de interfață).
   ExperimentInterfaceType? get currentInterfaceType {
@@ -77,6 +86,16 @@ class ExperimentSessionController extends ChangeNotifier {
   Future<void> initializeSession({bool resetStep = false}) async {
     _participantId = await ParticipantManager.getOrAssignParticipantId();
     _sequence = await ParticipantManager.getExperimentSequence();
+
+    _selectedPurchaseBookIds.clear();
+    for (final type in ExperimentInterfaceType.values) {
+      final savedBookId =
+      await ParticipantManager.getSelectedPurchaseBookId(type);
+      if (savedBookId != null && savedBookId.isNotEmpty) {
+        _selectedPurchaseBookIds[type] = savedBookId;
+      }
+    }
+
     if (resetStep) {
       _currentStep = ExperimentStep.firstInterface;
     }
@@ -86,6 +105,16 @@ class ExperimentSessionController extends ChangeNotifier {
   Future<void> setSequence(ExperimentSequence newSequence) async {
     _sequence = newSequence;
     await ParticipantManager.setExperimentSequence(newSequence);
+    notifyListeners();
+  }
+
+  /// Salvează cartea aleasă final pentru cumpărare în interfața curentă.
+  Future<void> setSelectedPurchaseBook({
+    required ExperimentInterfaceType interfaceType,
+    required String bookId,
+  }) async {
+    _selectedPurchaseBookIds[interfaceType] = bookId;
+    await ParticipantManager.setSelectedPurchaseBookId(interfaceType, bookId);
     notifyListeners();
   }
 
@@ -104,8 +133,9 @@ class ExperimentSessionController extends ChangeNotifier {
     required bool isMatched,
   }) async {
     _decisionStopwatch.stop();
-    final int elapsedMs =
-    _activeBookId == book.stringId ? _decisionStopwatch.elapsedMilliseconds : 0;
+    final int elapsedMs = _activeBookId == book.stringId
+        ? _decisionStopwatch.elapsedMilliseconds
+        : 0;
     _decisionStopwatch.reset();
     _activeBookId = null;
 
@@ -177,7 +207,10 @@ class ExperimentSessionController extends ChangeNotifier {
     _activeBookId = null;
     _decisionEvents.clear();
     _scores.clear();
+    _selectedPurchaseBookIds.clear();
     _currentStep = ExperimentStep.firstInterface;
+
+    await ParticipantManager.clearSelectedPurchaseBookIds();
 
     if (!keepSequence) {
       _sequence = _sequence == ExperimentSequence.swipeFirst
