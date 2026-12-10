@@ -19,10 +19,19 @@ class ExportService {
     return totalMs / list.length;
   }
 
+  static Book? _findBookById(List<Book> books, String? bookId) {
+    if (bookId == null || bookId.trim().isEmpty) return null;
+    for (final book in books) {
+      if (book.stringId == bookId) return book;
+    }
+    return null;
+  }
+
   static Future<void> exportStudyData({
     required List<Book> books,
     required List<DecisionEventRecord> decisionEvents,
     required Map<ExperimentInterfaceType, InterfaceQuestionnaireScore> scores,
+    Map<ExperimentInterfaceType, String>? selectedPurchaseBookIds,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -30,15 +39,38 @@ class ExportService {
           prefs.getString(ParticipantManager.keyParticipantId) ??
               await ParticipantManager.getOrAssignParticipantId();
       final sequence = await ParticipantManager.getExperimentSequence();
+
+      final swipePurchaseId =
+          selectedPurchaseBookIds?[ExperimentInterfaceType.swipe] ??
+              await ParticipantManager.getSelectedPurchaseBookId(
+                ExperimentInterfaceType.swipe,
+              );
+      final listPurchaseId =
+          selectedPurchaseBookIds?[ExperimentInterfaceType.list] ??
+              await ParticipantManager.getSelectedPurchaseBookId(
+                ExperimentInterfaceType.list,
+              );
+
+      final swipePurchaseBook = _findBookById(books, swipePurchaseId);
+      final listPurchaseBook = _findBookById(books, listPurchaseId);
+
       final directory = await getTemporaryDirectory();
       final stamp = DateTime.now().millisecondsSinceEpoch;
 
       // 1. CSV detalii per decizie
       final eventsBuffer = StringBuffer();
       eventsBuffer.writeln(
-        'ParticipantID,Sequence,InterfaceType,BookID,BookTitle,PrimaryGenre,IsMatched,DecisionTimeMs,Timestamp',
+        'ParticipantID,Sequence,InterfaceType,BookID,BookTitle,PrimaryGenre,'
+            'IsMatched,IsFinalPurchaseChoice,DecisionTimeMs,Timestamp',
       );
       for (final ev in decisionEvents) {
+        final chosenForInterface =
+        ev.interfaceType == ExperimentInterfaceType.swipe
+            ? swipePurchaseId
+            : listPurchaseId;
+        final isFinalPurchase =
+            chosenForInterface != null && ev.bookId == chosenForInterface;
+
         eventsBuffer.writeln([
           _escapeCsv(participantId),
           _escapeCsv(ev.sequence.name),
@@ -47,6 +79,7 @@ class ExportService {
           _escapeCsv(ev.bookTitle),
           _escapeCsv(ev.primaryGenre),
           ev.isMatched ? 1 : 0,
+          isFinalPurchase ? 1 : 0,
           ev.decisionTimeMs,
           _escapeCsv(ev.timestamp.toIso8601String()),
         ].join(','));
@@ -76,6 +109,8 @@ class ExportService {
       pairedBuffer.writeln(
         'ParticipantID,Sequence,TotalCatalogBooks,TotalMatchedBooks,'
             'SwipeMatchedCount,ListMatchedCount,'
+            'SwipePurchaseBookID,SwipePurchaseBookTitle,'
+            'ListPurchaseBookID,ListPurchaseBookTitle,'
             'SwipeAvgDecisionMs,ListAvgDecisionMs,'
             'SwipeSatisfaction,ListSatisfaction,'
             'SwipeNasaTlx,ListNasaTlx,'
@@ -88,6 +123,10 @@ class ExportService {
         matchedCatalogCount,
         swipeMatchedCount,
         listMatchedCount,
+        _escapeCsv(swipePurchaseId ?? ''),
+        _escapeCsv(swipePurchaseBook?.title ?? ''),
+        _escapeCsv(listPurchaseId ?? ''),
+        _escapeCsv(listPurchaseBook?.title ?? ''),
         _meanTime(swipeEvents).toStringAsFixed(2),
         _meanTime(listEvents).toStringAsFixed(2),
         swipeScore?.choiceSatisfaction ?? '',
