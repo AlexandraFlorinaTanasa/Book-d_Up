@@ -36,6 +36,7 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
   final Map<String, bool> _decisionsByBookId = {};
   String? _selectedPurchaseBookId;
   bool _isLoading = true;
+  bool _isSubmittingFinalChoice = false;
   String? _errorMessage;
 
   @override
@@ -80,6 +81,24 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
         .toList();
   }
 
+  Future<void> _confirmFinalPurchaseAndContinue(String selectedBookId) async {
+    if (_isSubmittingFinalChoice) return;
+    setState(() => _isSubmittingFinalChoice = true);
+
+    try {
+      await _sessionController.setSelectedPurchaseBook(
+        interfaceType: ExperimentInterfaceType.list,
+        bookId: selectedBookId,
+      );
+      if (!mounted) return;
+      widget.onCompleted?.call();
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmittingFinalChoice = false);
+      }
+    }
+  }
+
   Future<void> _loadBooks() async {
     setState(() {
       _isLoading = true;
@@ -97,7 +116,6 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
       );
       if (!mounted) return;
 
-      // Resetează stările de match/respingere și selecția finală la intrarea pe listă.
       _decisionsByBookId.clear();
       for (final b in items) {
         b.isMatched = false;
@@ -193,12 +211,14 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
     matchedBooks.any((b) => b.stringId == _selectedPurchaseBookId)
         ? _selectedPurchaseBookId
         : null;
-    final canContinue = canSelectFinalBook && validSelectedId != null;
+    final canContinue =
+        canSelectFinalBook && validSelectedId != null && !_isSubmittingFinalChoice;
 
     String helperMessage;
     if (!allEvaluated) {
-      final evaluatedCount =
-          _books.where((b) => _decisionsByBookId.containsKey(b.stringId)).length;
+      final evaluatedCount = _books
+          .where((b) => _decisionsByBookId.containsKey(b.stringId))
+          .length;
       helperMessage =
       'Evaluează mai întâi toate cărțile din listă ($evaluatedCount/${_books.length}) și marchează cel puțin $minMatchesForFinalChoice cărți cu Match.';
     } else if (!hasEnoughMatches) {
@@ -255,15 +275,23 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
               )
                   .toList()
                   : const [],
-              onChanged: canSelectFinalBook
+              onChanged: (canSelectFinalBook && !_isSubmittingFinalChoice)
                   ? (value) => setState(() => _selectedPurchaseBookId = value)
                   : null,
             ),
             if (widget.onCompleted != null) ...[
               const SizedBox(height: 14),
               FilledButton(
-                onPressed: canContinue ? widget.onCompleted : null,
-                child: const Text('Continuă'),
+                onPressed: canContinue
+                    ? () => _confirmFinalPurchaseAndContinue(validSelectedId)
+                    : null,
+                child: _isSubmittingFinalChoice
+                    ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+                    : const Text('Continuă'),
               ),
             ],
           ],
@@ -870,7 +898,8 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
     matchedBooks.any((b) => b.stringId == _selectedPurchaseBookId)
         ? _selectedPurchaseBookId
         : null;
-    final canContinue = canSelectFinalBook && validSelectedId != null;
+    final canContinue =
+        canSelectFinalBook && validSelectedId != null && !_isSubmittingFinalChoice;
 
     return SafeArea(
       child: Column(
@@ -896,7 +925,9 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
                     ),
                     if (widget.onCompleted != null)
                       TextButton(
-                        onPressed: canContinue ? widget.onCompleted : null,
+                        onPressed: canContinue
+                            ? () => _confirmFinalPurchaseAndContinue(validSelectedId)
+                            : null,
                         child: const Text('Continuă'),
                       ),
                   ],
