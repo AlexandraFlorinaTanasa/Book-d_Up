@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/book.dart';
 import '../models/experiment_models.dart';
 import '../services/experiment_session_controller.dart';
+import '../services/experimental_book_set_builder.dart';
 import '../services/local_book_service.dart';
 
 class SwipeExperimentScreen extends StatefulWidget {
@@ -30,6 +31,7 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
   List<Book> _books = [];
   List<Book> _matches = [];
   final Map<String, bool> _decisions = {};
+  String? _selectedPurchaseBookId;
   int _index = 0;
   bool _loading = true;
   bool _busy = false;
@@ -60,6 +62,12 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
           .where((b) => b.stringId.isNotEmpty && matchedIds.contains(b.stringId))
           .toList();
     });
+  }
+
+  List<Book> _candidateBooksForFinalChoice() {
+    final matched =
+    _books.where((b) => _decisions[b.stringId] == true).toList();
+    return matched.isNotEmpty ? matched : _books;
   }
 
   /// Calculează ponderea fiecărui gen din cărțile marcate cu Match în sesiunea curentă.
@@ -121,12 +129,17 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
     });
 
     try {
-      final items = await _bookService.getExperimentalBooks(
-        limit: widget.bookLimit,
+      final perSet = (widget.bookLimit != null && widget.bookLimit! > 0)
+          ? widget.bookLimit!
+          : ExperimentalBookSetBuilder.targetSetSize;
+
+      final items = await _bookService.getExperimentalBooksForInterface(
+        interfaceType: ExperimentInterfaceType.swipe,
+        perSetCount: perSet,
       );
       if (!mounted) return;
 
-      // Resetează deciziile anterioare (ex. din List) la intrarea pe Swipe.
+      // Resetează deciziile anterioare și selecția finală la intrarea pe Swipe.
       _decisions.clear();
       for (final b in items) {
         b.isMatched = false;
@@ -135,6 +148,7 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
       setState(() {
         _books = items;
         _matches = [];
+        _selectedPurchaseBookId = null;
         _index = 0;
         _dx = 0;
         _loading = false;
@@ -217,14 +231,95 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
 
       if (next < _books.length) {
         _sessionController.startDecisionTimer(_books[next].stringId);
-      } else {
-        widget.onCompleted?.call();
       }
     } finally {
       if (mounted && _busy) {
         setState(() => _busy = false);
       }
     }
+  }
+
+  Widget _buildFinalPurchaseChoiceCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final candidates = _candidateBooksForFinalChoice();
+    final hasMatched = _books.any((b) => _decisions[b.stringId] == true);
+    final validSelectedId =
+    candidates.any((b) => b.stringId == _selectedPurchaseBookId)
+        ? _selectedPurchaseBookId
+        : null;
+
+    return Card(
+      elevation: 0,
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Setul de swipe s-a încheiat.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: _openMatchesSheet,
+              child: Text('Match-uri (${_matches.length})'),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Alege cartea pe care ai cumpăra-o',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              hasMatched
+                  ? 'Selectează o singură carte dintre cele marcate cu Match pentru a putea continua.'
+                  : 'Nu ai marcat niciun Match; selectează o singură carte din setul parcurs pentru a putea continua.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: validSelectedId,
+              isExpanded: true,
+              hint: const Text('Selectează o carte'),
+              items: candidates
+                  .where((b) => b.stringId.isNotEmpty)
+                  .map(
+                    (b) => DropdownMenuItem<String>(
+                  value: b.stringId,
+                  child: Text(
+                    b.author.trim().isNotEmpty
+                        ? '${b.title} — ${b.author.trim()}'
+                        : b.title,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              )
+                  .toList(),
+              onChanged: (value) {
+                setState(() => _selectedPurchaseBookId = value);
+              },
+            ),
+            if (widget.onCompleted != null) ...[
+              const SizedBox(height: 14),
+              FilledButton(
+                onPressed: validSelectedId != null ? widget.onCompleted : null,
+                child: const Text('Continuă'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _miniCoverWidget(BuildContext context, Book book) {
@@ -510,24 +605,12 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
       return const Center(child: Text('Nu există cărți.'));
     }
     if (_index >= _books.length) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Setul de swipe s-a încheiat.'),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: _openMatchesSheet,
-              child: Text('Match-uri (${_matches.length})'),
-            ),
-            if (widget.onCompleted != null) ...[
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: widget.onCompleted,
-                child: const Text('Continuă'),
-              ),
-            ],
-          ],
+      return SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: _buildFinalPurchaseChoiceCard(context),
+          ),
         ),
       );
     }
