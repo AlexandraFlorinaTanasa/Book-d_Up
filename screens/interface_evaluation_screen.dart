@@ -23,19 +23,19 @@ class _InterfaceEvaluationScreenState extends State<InterfaceEvaluationScreen> {
 
   bool _isSubmitting = false;
 
-  // 1. Satisfacția față de alegere (Likert 1 - 7)
-  int _choiceSatisfaction = 4;
+  // 1. Satisfacția față de alegere (Likert 1 - 7; null = neselectat)
+  int? _choiceSatisfaction;
 
-  // 2. NASA-TLX (6 subscale pe scala 0 - 100)
-  double _mentalDemand = 50;
-  double _physicalDemand = 50;
-  double _temporalDemand = 50;
-  double _performance = 50; // 0 = performanță bună / reușită, 100 = eșec / slabă
-  double _effort = 50;
-  double _frustration = 50;
+  // 2. NASA-TLX (6 subscale pe scala 0 - 100; null = neselectat)
+  double? _mentalDemand;
+  double? _physicalDemand;
+  double? _temporalDemand;
+  double? _performance; // 0 = performanță bună / reușită, 100 = eșec / slabă
+  double? _effort;
+  double? _frustration;
 
-  // 3. SUS (10 itemi standardizați pe scala 1 - 5; implicit 3 = neutru)
-  final List<int> _susAnswers = List<int>.filled(10, 3);
+  // 3. SUS (10 itemi standardizați pe scala 1 - 5; null = neselectat)
+  final List<int?> _susAnswers = List<int?>.filled(10, null);
 
   static const List<String> _susItems = [
     '1. Cred că aș dori să folosesc această interfață frecvent.',
@@ -50,20 +50,50 @@ class _InterfaceEvaluationScreenState extends State<InterfaceEvaluationScreen> {
     '10. A trebuit să învăț o mulțime de lucruri înainte să mă pot descurca cu această interfață.',
   ];
 
+  bool get _hasAllNasaAnswers =>
+      _mentalDemand != null &&
+          _physicalDemand != null &&
+          _temporalDemand != null &&
+          _performance != null &&
+          _effort != null &&
+          _frustration != null;
+
+  bool get _hasAllSusAnswers => _susAnswers.every((v) => v != null);
+
+  bool get _isFormComplete =>
+      _choiceSatisfaction != null && _hasAllNasaAnswers && _hasAllSusAnswers;
+
+  int get _completedItemsCount {
+    int count = _choiceSatisfaction != null ? 1 : 0;
+    final nasaValues = [
+      _mentalDemand,
+      _physicalDemand,
+      _temporalDemand,
+      _performance,
+      _effort,
+      _frustration,
+    ];
+    count += nasaValues.where((v) => v != null).length;
+    count += _susAnswers.where((v) => v != null).length;
+    return count;
+  }
+
+  static const int _totalItemsCount = 17;
+
   double _calculateRawNasaTlx() {
-    final sum = _mentalDemand +
-        _physicalDemand +
-        _temporalDemand +
-        _performance +
-        _effort +
-        _frustration;
+    final sum = (_mentalDemand ?? 0) +
+        (_physicalDemand ?? 0) +
+        (_temporalDemand ?? 0) +
+        (_performance ?? 0) +
+        (_effort ?? 0) +
+        (_frustration ?? 0);
     return sum / 6.0;
   }
 
   double _calculateSusScore() {
     double adjustedSum = 0;
     for (int i = 0; i < _susAnswers.length; i++) {
-      final int value = _susAnswers[i];
+      final int value = _susAnswers[i]!;
       final bool isOddItem = (i + 1).isOdd; // 1, 3, 5, 7, 9
       adjustedSum += isOddItem ? (value - 1) : (5 - value);
     }
@@ -71,12 +101,12 @@ class _InterfaceEvaluationScreenState extends State<InterfaceEvaluationScreen> {
   }
 
   void _submitEvaluation() {
-    if (_isSubmitting) return;
+    if (_isSubmitting || !_isFormComplete) return;
     setState(() => _isSubmitting = true);
 
     final score = InterfaceQuestionnaireScore(
       interfaceType: widget.interfaceType,
-      choiceSatisfaction: _choiceSatisfaction,
+      choiceSatisfaction: _choiceSatisfaction!,
       rawNasaTlx: _calculateRawNasaTlx(),
       susScore: _calculateSusScore(),
     );
@@ -136,11 +166,12 @@ class _InterfaceEvaluationScreenState extends State<InterfaceEvaluationScreen> {
     required String label,
     required String lowLabel,
     required String highLabel,
-    required double value,
+    required double? value,
     required ValueChanged<double> onChanged,
   }) {
     final textTheme = Theme.of(context).textTheme;
     final colorScheme = Theme.of(context).colorScheme;
+    final bool isSelected = value != null;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -159,21 +190,29 @@ class _InterfaceEvaluationScreenState extends State<InterfaceEvaluationScreen> {
                 ),
               ),
               Text(
-                value.round().toString(),
+                isSelected ? value.round().toString() : 'Neselectat',
                 style: textTheme.labelLarge?.copyWith(
-                  color: colorScheme.primary,
+                  color: isSelected ? colorScheme.primary : colorScheme.error,
                   fontWeight: FontWeight.bold,
                 ),
               ),
             ],
           ),
-          Slider(
-            value: value,
-            min: 0,
-            max: 100,
-            divisions: 100,
-            label: value.round().toString(),
-            onChanged: onChanged,
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              thumbShape: isSelected
+                  ? const RoundSliderThumbShape(enabledThumbRadius: 10)
+                  : const RoundSliderThumbShape(enabledThumbRadius: 0),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+            ),
+            child: Slider(
+              value: (value ?? 50).clamp(0, 100).toDouble(),
+              min: 0,
+              max: 100,
+              divisions: 100,
+              label: isSelected ? value.round().toString() : null,
+              onChanged: onChanged,
+            ),
           ),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -200,16 +239,35 @@ class _InterfaceEvaluationScreenState extends State<InterfaceEvaluationScreen> {
   Widget _buildSusQuestionTile(BuildContext context, int index) {
     final textTheme = Theme.of(context).textTheme;
     final colorScheme = Theme.of(context).colorScheme;
-    final currentVal = _susAnswers[index];
+    final int? currentVal = _susAnswers[index];
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            _susItems[index],
-            style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w500),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  _susItems[index],
+                  style: textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (currentVal == null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  'Neselectat',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: colorScheme.error,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ],
           ),
           const SizedBox(height: 8),
           Row(
@@ -276,6 +334,20 @@ class _InterfaceEvaluationScreenState extends State<InterfaceEvaluationScreen> {
                 'Cât de mulțumit ești de cărțile selectate / deciziile luate folosind această interfață? (1 = Foarte nemulțumit, 7 = Foarte mulțumit)',
                 child: Column(
                   children: [
+                    if (_choiceSatisfaction == null)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            'Neselectat',
+                            style: textTheme.labelSmall?.copyWith(
+                              color: colorScheme.error,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: List.generate(7, (idx) {
@@ -320,7 +392,7 @@ class _InterfaceEvaluationScreenState extends State<InterfaceEvaluationScreen> {
                 context: context,
                 title: '2. Încărcarea cognitivă (NASA-TLX)',
                 subtitle:
-                'Evaluează fiecare dimensiune pe scala 0–100 pentru interfața tocmai testată.',
+                'Atinge fiecare scală 0–100 pentru a indica valoarea explicită.',
                 child: Column(
                   children: [
                     _buildNasaSlider(
@@ -387,9 +459,22 @@ class _InterfaceEvaluationScreenState extends State<InterfaceEvaluationScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 12),
+              Text(
+                'Răspunsuri completate: $_completedItemsCount / $_totalItemsCount',
+                textAlign: TextAlign.center,
+                style: textTheme.bodySmall?.copyWith(
+                  color: _isFormComplete
+                      ? colorScheme.primary
+                      : colorScheme.onSurface.withValues(alpha: 0.75),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 12),
               FilledButton(
-                onPressed: _isSubmitting ? null : _submitEvaluation,
+                onPressed: (_isSubmitting || !_isFormComplete)
+                    ? null
+                    : _submitEvaluation,
                 style: FilledButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 16),
                   shape: RoundedRectangleBorder(
