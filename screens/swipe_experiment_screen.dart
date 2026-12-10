@@ -10,12 +10,14 @@ class SwipeExperimentScreen extends StatefulWidget {
   final int? bookLimit;
   final VoidCallback? onCompleted;
   final bool enableGenreRecommendation;
+  final int minMatchesForFinalChoice;
 
   const SwipeExperimentScreen({
     super.key,
     this.bookLimit,
     this.onCompleted,
     this.enableGenreRecommendation = false,
+    this.minMatchesForFinalChoice = 2,
   });
 
   @override
@@ -35,6 +37,7 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
   int _index = 0;
   bool _loading = true;
   bool _busy = false;
+  bool _submittingFinalChoice = false;
   double _dx = 0;
   String? _error;
 
@@ -70,6 +73,24 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
     return matched.isNotEmpty ? matched : _books;
   }
 
+  Future<void> _confirmFinalPurchaseAndContinue(String selectedBookId) async {
+    if (_submittingFinalChoice) return;
+    setState(() => _submittingFinalChoice = true);
+
+    try {
+      await _sessionController.setSelectedPurchaseBook(
+        interfaceType: ExperimentInterfaceType.swipe,
+        bookId: selectedBookId,
+      );
+      if (!mounted) return;
+      widget.onCompleted?.call();
+    } finally {
+      if (mounted) {
+        setState(() => _submittingFinalChoice = false);
+      }
+    }
+  }
+
   /// Calculează ponderea fiecărui gen din cărțile marcate cu Match în sesiunea curentă.
   Map<String, int> _buildGenreWeights(List<Book> matchedBooks) {
     final Map<String, int> weights = {};
@@ -94,7 +115,6 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
       matchedWeightSum += genreWeights[genre] ?? 0;
     }
 
-    // Împărțim la numărul de genuri pentru a nu favoriza automat cărțile cu multe etichete.
     return matchedWeightSum / book.genres.length;
   }
 
@@ -139,7 +159,6 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
       );
       if (!mounted) return;
 
-      // Resetează deciziile anterioare și selecția finală la intrarea pe Swipe.
       _decisions.clear();
       for (final b in items) {
         b.isMatched = false;
@@ -242,7 +261,8 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
   Widget _buildFinalPurchaseChoiceCard(BuildContext context) {
     final theme = Theme.of(context);
     final candidates = _candidateBooksForFinalChoice();
-    final hasMatched = _books.any((b) => _decisions[b.stringId] == true);
+    final matchedCount = _matches.length;
+    final hasEnoughMatches = matchedCount >= widget.minMatchesForFinalChoice;
     final validSelectedId =
     candidates.any((b) => b.stringId == _selectedPurchaseBookId)
         ? _selectedPurchaseBookId
@@ -279,9 +299,9 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              hasMatched
+              hasEnoughMatches
                   ? 'Selectează o singură carte dintre cele marcate cu Match pentru a putea continua.'
-                  : 'Nu ai marcat niciun Match; selectează o singură carte din setul parcurs pentru a putea continua.',
+                  : 'Ai selectat $matchedCount match-uri (minim ${widget.minMatchesForFinalChoice} recomandate); alege o carte din opțiunile disponibile pentru a continua.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
               ),
@@ -305,15 +325,25 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
                 ),
               )
                   .toList(),
-              onChanged: (value) {
+              onChanged: _submittingFinalChoice
+                  ? null
+                  : (value) {
                 setState(() => _selectedPurchaseBookId = value);
               },
             ),
             if (widget.onCompleted != null) ...[
               const SizedBox(height: 14),
               FilledButton(
-                onPressed: validSelectedId != null ? widget.onCompleted : null,
-                child: const Text('Continuă'),
+                onPressed: (validSelectedId != null && !_submittingFinalChoice)
+                    ? () => _confirmFinalPurchaseAndContinue(validSelectedId)
+                    : null,
+                child: _submittingFinalChoice
+                    ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+                    : const Text('Continuă'),
               ),
             ],
           ],
