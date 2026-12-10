@@ -5,6 +5,8 @@ import '../models/experiment_models.dart';
 class ParticipantManager {
   static const String keyParticipantId = 'pseudonym_participant_id';
   static const String keySequence = 'experiment_sequence';
+  static const String keySwipePurchaseBookId = 'experiment_swipe_purchase_book_id';
+  static const String keyListPurchaseBookId = 'experiment_list_purchase_book_id';
 
   static final Random _secureRandom = Random.secure();
 
@@ -15,6 +17,12 @@ class ParticipantManager {
           (_) => _secureRandom.nextInt(36),
     ).map((n) => n.toRadixString(36)).join();
     return 'pt_${timePart}_$randPart';
+  }
+
+  static String _purchaseKeyFor(ExperimentInterfaceType interfaceType) {
+    return interfaceType == ExperimentInterfaceType.swipe
+        ? keySwipePurchaseBookId
+        : keyListPurchaseBookId;
   }
 
   static Future<String> getOrAssignParticipantId() async {
@@ -50,5 +58,28 @@ class ParticipantManager {
           (s) => s.name == saved,
       orElse: () => ExperimentSequence.swipeFirst,
     );
+  }
+
+  static Future<void> setSelectedPurchaseBookId(
+      ExperimentInterfaceType interfaceType,
+      String bookId,
+      ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_purchaseKeyFor(interfaceType), bookId);
+  }
+
+  static Future<String?> getSelectedPurchaseBookId(
+      ExperimentInterfaceType interfaceType,
+      ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getString(_purchaseKeyFor(interfaceType))?.trim();
+    if (value == null || value.isEmpty) return null;
+    return value;
+  }
+
+  static Future<void> clearSelectedPurchaseBookIds() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(keySwipePurchaseBookId);
+    await prefs.remove(keyListPurchaseBookId);
   }
 }
