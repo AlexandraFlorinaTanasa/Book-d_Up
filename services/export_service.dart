@@ -19,12 +19,27 @@ class ExportService {
     return totalMs / list.length;
   }
 
-  static Book? _findBookById(List<Book> books, String? bookId) {
-    if (bookId == null || bookId.trim().isEmpty) return null;
+  static String _resolveBookTitle({
+    required List<Book> books,
+    required List<DecisionEventRecord> decisionEvents,
+    required String? bookId,
+  }) {
+    final cleanId = (bookId ?? '').trim();
+    if (cleanId.isEmpty) return '';
+
     for (final book in books) {
-      if (book.stringId == bookId) return book;
+      if (book.stringId == cleanId) {
+        return book.title;
+      }
     }
-    return null;
+
+    for (final ev in decisionEvents) {
+      if (ev.bookId == cleanId && ev.bookTitle.trim().isNotEmpty) {
+        return ev.bookTitle;
+      }
+    }
+
+    return '';
   }
 
   static Future<void> exportStudyData({
@@ -40,19 +55,36 @@ class ExportService {
               await ParticipantManager.getOrAssignParticipantId();
       final sequence = await ParticipantManager.getExperimentSequence();
 
-      final swipePurchaseId =
+      final rawSwipePurchaseId =
           selectedPurchaseBookIds?[ExperimentInterfaceType.swipe] ??
               await ParticipantManager.getSelectedPurchaseBookId(
                 ExperimentInterfaceType.swipe,
               );
-      final listPurchaseId =
+      final rawListPurchaseId =
           selectedPurchaseBookIds?[ExperimentInterfaceType.list] ??
               await ParticipantManager.getSelectedPurchaseBookId(
                 ExperimentInterfaceType.list,
               );
 
-      final swipePurchaseBook = _findBookById(books, swipePurchaseId);
-      final listPurchaseBook = _findBookById(books, listPurchaseId);
+      final swipePurchaseId =
+      (rawSwipePurchaseId != null && rawSwipePurchaseId.trim().isNotEmpty)
+          ? rawSwipePurchaseId.trim()
+          : null;
+      final listPurchaseId =
+      (rawListPurchaseId != null && rawListPurchaseId.trim().isNotEmpty)
+          ? rawListPurchaseId.trim()
+          : null;
+
+      final swipePurchaseTitle = _resolveBookTitle(
+        books: books,
+        decisionEvents: decisionEvents,
+        bookId: swipePurchaseId,
+      );
+      final listPurchaseTitle = _resolveBookTitle(
+        books: books,
+        decisionEvents: decisionEvents,
+        bookId: listPurchaseId,
+      );
 
       final directory = await getTemporaryDirectory();
       final stamp = DateTime.now().millisecondsSinceEpoch;
@@ -101,9 +133,9 @@ class ExportService {
       final swipeScore = scores[ExperimentInterfaceType.swipe];
       final listScore = scores[ExperimentInterfaceType.list];
 
-      final matchedCatalogCount = books.where((b) => b.isMatched).length;
       final swipeMatchedCount = swipeEvents.where((e) => e.isMatched).length;
       final listMatchedCount = listEvents.where((e) => e.isMatched).length;
+      final totalMatchedFromEvents = swipeMatchedCount + listMatchedCount;
 
       final pairedBuffer = StringBuffer();
       pairedBuffer.writeln(
@@ -120,13 +152,13 @@ class ExportService {
         _escapeCsv(participantId),
         _escapeCsv(sequence.name),
         books.length,
-        matchedCatalogCount,
+        totalMatchedFromEvents,
         swipeMatchedCount,
         listMatchedCount,
         _escapeCsv(swipePurchaseId ?? ''),
-        _escapeCsv(swipePurchaseBook?.title ?? ''),
+        _escapeCsv(swipePurchaseTitle),
         _escapeCsv(listPurchaseId ?? ''),
-        _escapeCsv(listPurchaseBook?.title ?? ''),
+        _escapeCsv(listPurchaseTitle),
         _meanTime(swipeEvents).toStringAsFixed(2),
         _meanTime(listEvents).toStringAsFixed(2),
         swipeScore?.choiceSatisfaction ?? '',
