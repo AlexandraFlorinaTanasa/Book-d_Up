@@ -19,6 +19,9 @@ class ExperimentSessionController extends ChangeNotifier {
   factory ExperimentSessionController() => _instance;
 
   final Stopwatch _decisionStopwatch = Stopwatch();
+  final Map<ExperimentInterfaceType, Stopwatch> _taskStopwatches = {};
+  final Map<ExperimentInterfaceType, int> _taskDurationMs = {};
+
   final List<DecisionEventRecord> _decisionEvents = [];
   final Map<ExperimentInterfaceType, InterfaceQuestionnaireScore> _scores = {};
   final Map<ExperimentInterfaceType, String> _selectedPurchaseBookIds = {};
@@ -42,9 +45,48 @@ class ExperimentSessionController extends ChangeNotifier {
   Map<ExperimentInterfaceType, String> get selectedPurchaseBookIds =>
       Map.unmodifiable(_selectedPurchaseBookIds);
 
+  Map<ExperimentInterfaceType, int> get taskDurationMs =>
+      Map.unmodifiable(_taskDurationMs);
+
   /// Returnează ID-ul cărții alese final pentru cumpărare într-o anumită interfață.
   String? getSelectedPurchaseBookId(ExperimentInterfaceType interfaceType) {
     return _selectedPurchaseBookIds[interfaceType];
+  }
+
+  /// Returnează timpul total al sarcinii (ms) pentru o interfață.
+  /// Dacă cronometrul este încă pornit, întoarce durata acumulată până în prezent.
+  int getTaskDurationMs(ExperimentInterfaceType interfaceType) {
+    final activeStopwatch = _taskStopwatches[interfaceType];
+    if (activeStopwatch != null && activeStopwatch.isRunning) {
+      return activeStopwatch.elapsedMilliseconds;
+    }
+    return _taskDurationMs[interfaceType] ?? 0;
+  }
+
+  /// Pornește cronometrul total al sarcinii pentru o interfață (de la afișarea setului).
+  void startInterfaceTaskTimer(ExperimentInterfaceType interfaceType) {
+    final stopwatch = _taskStopwatches.putIfAbsent(
+      interfaceType,
+          () => Stopwatch(),
+    );
+    _taskDurationMs[interfaceType] = 0;
+    stopwatch
+      ..reset()
+      ..start();
+  }
+
+  /// Oprește și persistă în memorie timpul total al sarcinii (ms) pentru o interfață.
+  int finishInterfaceTaskTimer(ExperimentInterfaceType interfaceType) {
+    final stopwatch = _taskStopwatches[interfaceType];
+    if (stopwatch != null) {
+      stopwatch.stop();
+      final elapsed = stopwatch.elapsedMilliseconds;
+      _taskDurationMs[interfaceType] = elapsed;
+      stopwatch.reset();
+      notifyListeners();
+      return elapsed;
+    }
+    return _taskDurationMs[interfaceType] ?? 0;
   }
 
   /// Interfața activă în pasul curent al secvenței (sau null în afara ecranelor de interfață).
@@ -204,6 +246,13 @@ class ExperimentSessionController extends ChangeNotifier {
     _decisionStopwatch
       ..stop()
       ..reset();
+    for (final sw in _taskStopwatches.values) {
+      sw
+        ..stop()
+        ..reset();
+    }
+    _taskDurationMs.clear();
+
     _activeBookId = null;
     _decisionEvents.clear();
     _scores.clear();
