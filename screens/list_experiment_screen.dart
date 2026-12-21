@@ -86,6 +86,7 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
     setState(() => _isSubmittingFinalChoice = true);
 
     try {
+      _sessionController.finishInterfaceTaskTimer(ExperimentInterfaceType.list);
       await _sessionController.setSelectedPurchaseBook(
         interfaceType: ExperimentInterfaceType.list,
         bookId: selectedBookId,
@@ -127,6 +128,10 @@ class _ListExperimentScreenState extends State<ListExperimentScreen> {
         _selectedPurchaseBookId = null;
         _isLoading = false;
       });
+
+      if (_books.isNotEmpty) {
+        _sessionController.startInterfaceTaskTimer(ExperimentInterfaceType.list);
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
