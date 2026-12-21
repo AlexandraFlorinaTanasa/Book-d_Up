@@ -15,24 +15,27 @@ class BalancedBookSets {
 class ExperimentalBookSetBuilder {
   static const int targetSetSize = 25; // Între 20 și 30 de cărți per set
 
-  /// Construiește două seturi disjuncte (Set A și Set B) de câte [targetSetSize] cărți,
+  static String _bookKey(Book book) {
+    if (book.stringId.trim().isNotEmpty) return book.stringId.trim();
+    return '${book.title.trim()}|${book.author.trim()}|${identityHashCode(book)}';
+  }
+
+  /// Construiește două seturi disjuncte (Set A și Set B) de câte [perSetCount] cărți,
   /// echilibrate pe genuri în mod determinist (fără aleatorism necontrolat).
   static BalancedBookSets buildBalancedSets(
       List<Book> allBooks, {
         int perSetCount = targetSetSize,
       }) {
-    final validBooks = allBooks
-        .where((b) => b.title.trim().isNotEmpty)
-        .toList();
+    final validBooks =
+    allBooks.where((b) => b.title.trim().isNotEmpty).toList();
 
     // Grupăm cărțile după primul gen (normalizat) pentru echilibrare
     final Map<String, List<Book>> byPrimaryGenre = {};
     for (final book in validBooks) {
-      final primaryGenre = book.genres.isNotEmpty
-          ? book.genres.first.trim().toLowerCase()
-          : 'general';
-      byPrimaryGenre.putIfAbsent(primaryGenre.isEmpty ? 'general' : primaryGenre, () => []);
-      byPrimaryGenre[primaryGenre.isEmpty ? 'general' : primaryGenre]!.add(book);
+      final rawGenre =
+      book.genres.isNotEmpty ? book.genres.first.trim().toLowerCase() : '';
+      final primaryGenre = rawGenre.isEmpty ? 'general' : rawGenre;
+      byPrimaryGenre.putIfAbsent(primaryGenre, () => []).add(book);
     }
 
     // Sortăm cheile de gen pentru determinism absolut
@@ -62,12 +65,13 @@ class ExperimentalBookSetBuilder {
 
     // Dacă nu s-au atins [maxNeeded] din bucket-uri, completăm cu restul cărților neincluse
     if (orderedBalancedPool.length < maxNeeded) {
-      final usedIds = orderedBalancedPool.map((b) => b.stringId).toSet();
+      final usedKeys = orderedBalancedPool.map(_bookKey).toSet();
       for (final book in validBooks) {
         if (orderedBalancedPool.length >= maxNeeded) break;
-        if (!usedIds.contains(book.stringId)) {
+        final key = _bookKey(book);
+        if (!usedKeys.contains(key)) {
           orderedBalancedPool.add(book);
-          usedIds.add(book.stringId);
+          usedKeys.add(key);
         }
       }
     }
@@ -87,24 +91,5 @@ class ExperimentalBookSetBuilder {
     }
 
     return BalancedBookSets(setA: setA, setB: setB);
-  }
-
-  /// Alternează determinist care set merge la Swipe și care merge la Listă,
-  /// pe baza identificatorului pseudoanonimizat al participantului (ex. pt_mssgvf_6b77h).
-  static ExperimentBookSetId assignSetForSwipe(String participantId) {
-    final cleanId = participantId.trim();
-    if (cleanId.isEmpty) return ExperimentBookSetId.setA;
-
-    int sum = 0;
-    for (final codeUnit in cleanId.codeUnits) {
-      sum += codeUnit;
-    }
-    return sum.isEven ? ExperimentBookSetId.setA : ExperimentBookSetId.setB;
-  }
-
-  static ExperimentBookSetId assignSetForList(String participantId) {
-    return assignSetForSwipe(participantId) == ExperimentBookSetId.setA
-        ? ExperimentBookSetId.setB
-        : ExperimentBookSetId.setA;
   }
 }
