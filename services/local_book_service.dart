@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/book.dart';
 import '../models/experiment_models.dart';
 import 'experimental_book_set_builder.dart';
+import 'participant_manager.dart';
 
 class LocalBookService {
   LocalBookService._internal();
@@ -138,7 +139,7 @@ class LocalBookService {
   }
 
   /// Returnează setul disjunct (Set A sau Set B) alocat interfeței curente
-  /// pentru participantul activ, echilibrat ca genuri (implicit 25 cărți/set).
+  /// prin rotația contrabalansată din ParticipantManager, echilibrat ca genuri.
   Future<List<Book>> getExperimentalBooksForInterface({
     required ExperimentInterfaceType interfaceType,
     String? participantId,
@@ -148,20 +149,17 @@ class LocalBookService {
       await loadBooks();
     }
 
-    final effectiveId = (participantId != null && participantId.trim().isNotEmpty)
-        ? participantId.trim()
-        : await getCurrentParticipantId();
-
     final sets = ExperimentalBookSetBuilder.buildBalancedSets(
       _books,
       perSetCount: perSetCount,
     );
 
-    final assignedSetId = interfaceType == ExperimentInterfaceType.swipe
-        ? ExperimentalBookSetBuilder.assignSetForSwipe(effectiveId)
-        : ExperimentalBookSetBuilder.assignSetForList(effectiveId);
+    final ExperimentalBookSet assignedSet =
+    interfaceType == ExperimentInterfaceType.swipe
+        ? await ParticipantManager.getSwipeBookSet()
+        : await ParticipantManager.getListBookSet();
 
-    final selectedBooks = assignedSetId == ExperimentBookSetId.setA
+    final selectedBooks = assignedSet == ExperimentalBookSet.setA
         ? sets.setA
         : sets.setB;
 
