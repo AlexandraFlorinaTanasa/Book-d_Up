@@ -78,6 +78,7 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
     setState(() => _submittingFinalChoice = true);
 
     try {
+      _sessionController.finishInterfaceTaskTimer(ExperimentInterfaceType.swipe);
       await _sessionController.setSelectedPurchaseBook(
         interfaceType: ExperimentInterfaceType.swipe,
         bookId: selectedBookId,
@@ -174,6 +175,7 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
       });
 
       if (_books.isNotEmpty) {
+        _sessionController.startInterfaceTaskTimer(ExperimentInterfaceType.swipe);
         _sessionController.startDecisionTimer(_books.first.stringId);
       }
     } catch (e) {
