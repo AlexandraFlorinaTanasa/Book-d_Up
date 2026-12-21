@@ -5,6 +5,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/book.dart';
 import '../models/experiment_models.dart';
+import 'experiment_session_controller.dart';
 import 'participant_manager.dart';
 
 class ExportService {
@@ -47,6 +48,7 @@ class ExportService {
     required List<DecisionEventRecord> decisionEvents,
     required Map<ExperimentInterfaceType, InterfaceQuestionnaireScore> scores,
     Map<ExperimentInterfaceType, String>? selectedPurchaseBookIds,
+    Map<ExperimentInterfaceType, int>? taskDurationMs,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -54,6 +56,10 @@ class ExportService {
           prefs.getString(ParticipantManager.keyParticipantId) ??
               await ParticipantManager.getOrAssignParticipantId();
       final sequence = await ParticipantManager.getExperimentSequence();
+      final counterbalanceSlot =
+      await ParticipantManager.getCounterbalanceSlot();
+      final swipeBookSet = await ParticipantManager.getSwipeBookSet();
+      final sessionController = ExperimentSessionController();
 
       final rawSwipePurchaseId =
           selectedPurchaseBookIds?[ExperimentInterfaceType.swipe] ??
@@ -86,10 +92,17 @@ class ExportService {
         bookId: listPurchaseId,
       );
 
+      final int swipeTaskDurationMs =
+          taskDurationMs?[ExperimentInterfaceType.swipe] ??
+              sessionController.getTaskDurationMs(ExperimentInterfaceType.swipe);
+      final int listTaskDurationMs =
+          taskDurationMs?[ExperimentInterfaceType.list] ??
+              sessionController.getTaskDurationMs(ExperimentInterfaceType.list);
+
       final directory = await getTemporaryDirectory();
       final stamp = DateTime.now().millisecondsSinceEpoch;
 
-      // 1. CSV detalii per decizie
+      // 1. CSV detalii per decizie (DecisionTimeMs rămâne secundar / exploratoriu)
       final eventsBuffer = StringBuffer();
       eventsBuffer.writeln(
         'ParticipantID,Sequence,InterfaceType,BookID,BookTitle,PrimaryGenre,'
@@ -139,10 +152,12 @@ class ExportService {
 
       final pairedBuffer = StringBuffer();
       pairedBuffer.writeln(
-        'ParticipantID,Sequence,TotalCatalogBooks,TotalMatchedBooks,'
+        'ParticipantID,Sequence,CounterbalanceSlot,SwipeBookSet,'
+            'TotalCatalogBooks,TotalMatchedBooks,'
             'SwipeMatchedCount,ListMatchedCount,'
             'SwipePurchaseBookID,SwipePurchaseBookTitle,'
             'ListPurchaseBookID,ListPurchaseBookTitle,'
+            'SwipeTaskDurationMs,ListTaskDurationMs,'
             'SwipeAvgDecisionMs,ListAvgDecisionMs,'
             'SwipeSatisfaction,ListSatisfaction,'
             'SwipeNasaTlx,ListNasaTlx,'
@@ -151,6 +166,8 @@ class ExportService {
       pairedBuffer.writeln([
         _escapeCsv(participantId),
         _escapeCsv(sequence.name),
+        counterbalanceSlot,
+        _escapeCsv(swipeBookSet.name),
         books.length,
         totalMatchedFromEvents,
         swipeMatchedCount,
@@ -159,6 +176,8 @@ class ExportService {
         _escapeCsv(swipePurchaseTitle),
         _escapeCsv(listPurchaseId ?? ''),
         _escapeCsv(listPurchaseTitle),
+        swipeTaskDurationMs,
+        listTaskDurationMs,
         _meanTime(swipeEvents).toStringAsFixed(2),
         _meanTime(listEvents).toStringAsFixed(2),
         swipeScore?.choiceSatisfaction ?? '',
