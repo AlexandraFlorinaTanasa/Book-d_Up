@@ -78,7 +78,10 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
     setState(() => _submittingFinalChoice = true);
 
     try {
-      _sessionController.finishInterfaceTaskTimer(ExperimentInterfaceType.swipe);
+      _sessionController.stopDecisionTimer();
+      await _sessionController.finishInterfaceTaskTimer(
+        ExperimentInterfaceType.swipe,
+      );
       await _sessionController.setSelectedPurchaseBook(
         interfaceType: ExperimentInterfaceType.swipe,
         bookId: selectedBookId,
@@ -695,16 +698,22 @@ class _SwipeExperimentScreenState extends State<SwipeExperimentScreen> {
             Row(
               children: [
                 Expanded(
-                  child: OutlinedButton(
+                  child: OutlinedButton.icon(
                     onPressed: _busy ? null : () => _decide(false),
-                    child: Text(activeDecision == false ? 'Respins' : 'Respinge'),
+                    icon: Icon(Icons.close_rounded, color: Colors.blue[900]),
+                    label: Text(
+                      activeDecision == false ? 'Respins' : 'Respinge',
+                    ),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: FilledButton(
+                  child: FilledButton.icon(
                     onPressed: _busy ? null : () => _decide(true),
-                    child: Text(activeDecision == true ? 'Interesat' : 'Match'),
+                    icon: const Icon(Icons.favorite_rounded,color: Colors.red),
+                    label: Text(
+                      activeDecision == true ? 'Interesat' : 'Match',
+                    ),
                   ),
                 ),
               ],
