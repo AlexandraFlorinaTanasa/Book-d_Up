@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -9,15 +10,37 @@ import 'experiment_session_controller.dart';
 import 'participant_manager.dart';
 
 class ExportService {
+  static const int minValidDecisionMs = 150;
+
   static String _escapeCsv(Object? value) {
     final safe = (value?.toString() ?? '').replaceAll('"', '""');
     return '"$safe"';
   }
 
-  static double _meanTime(List<DecisionEventRecord> list) {
-    if (list.isEmpty) return 0.0;
-    final totalMs = list.fold<int>(0, (sum, item) => sum + item.decisionTimeMs);
-    return totalMs / list.length;
+  static Future<void> _writeCsvWithBom(File file, String content) async {
+    final bytes = utf8.encode('\uFEFF$content');
+    await file.writeAsBytes(bytes, flush: true);
+  }
+
+  /// Deduplică defensiv evenimentele per (interfață, carte), păstrând ultima decizie.
+  static List<DecisionEventRecord> _deduplicateEvents(
+      List<DecisionEventRecord> events,
+      ) {
+    final Map<String, DecisionEventRecord> byKey = {};
+    for (final ev in events) {
+      final key = '${ev.interfaceType.name}:${ev.bookId}';
+      byKey[key] = ev;
+    }
+    return byKey.values.toList();
+  }
+
+  static double _meanValidTime(List<DecisionEventRecord> list) {
+    final valid =
+    list.where((item) => item.decisionTimeMs >= minValidDecisionMs).toList();
+    if (valid.isEmpty) return 0.0;
+    final totalMs =
+    valid.fold<int>(0, (sum, item) => sum + item.decisionTimeMs);
+    return totalMs / valid.length;
   }
 
   static String _resolveBookTitle({
@@ -43,6 +66,29 @@ class ExportService {
     return '';
   }
 
+  static Future<int> _resolveTaskDurationMs({
+    required ExperimentInterfaceType interfaceType,
+    required ExperimentSessionController sessionController,
+    Map<ExperimentInterfaceType, int>? taskDurationMs,
+  }) async {
+    final explicit = taskDurationMs?[interfaceType];
+    if (explicit != null && explicit > 0) {
+      return explicit;
+    }
+
+    final fromController = sessionController.getTaskDurationMs(interfaceType);
+    if (fromController > 0) {
+      return fromController;
+    }
+
+    final fromPrefs = await ParticipantManager.getTaskDurationMs(interfaceType);
+    if (fromPrefs > 0) {
+      return fromPrefs;
+    }
+
+    return explicit ?? fromController;
+  }
+
   static Future<void> exportStudyData({
     required List<Book> books,
     required List<DecisionEventRecord> decisionEvents,
@@ -51,14 +97,18 @@ class ExportService {
     Map<ExperimentInterfaceType, int>? taskDurationMs,
   }) async {
     try {
+      final cleanEvents = _deduplicateEvents(decisionEvents);
+
       final prefs = await SharedPreferences.getInstance();
       final participantId =
           prefs.getString(ParticipantManager.keyParticipantId) ??
               await ParticipantManager.getOrAssignParticipantId();
+      final participantNumber = await ParticipantManager.getParticipantNumber();
       final sequence = await ParticipantManager.getExperimentSequence();
       final counterbalanceSlot =
       await ParticipantManager.getCounterbalanceSlot();
       final swipeBookSet = await ParticipantManager.getSwipeBookSet();
+      final listBookSet = await ParticipantManager.getListBookSet();
       final sessionController = ExperimentSessionController();
 
       final rawSwipePurchaseId =
@@ -83,42 +133,54 @@ class ExportService {
 
       final swipePurchaseTitle = _resolveBookTitle(
         books: books,
-        decisionEvents: decisionEvents,
+        decisionEvents: cleanEvents,
         bookId: swipePurchaseId,
       );
       final listPurchaseTitle = _resolveBookTitle(
         books: books,
-        decisionEvents: decisionEvents,
+        decisionEvents: cleanEvents,
         bookId: listPurchaseId,
       );
 
-      final int swipeTaskDurationMs =
-          taskDurationMs?[ExperimentInterfaceType.swipe] ??
-              sessionController.getTaskDurationMs(ExperimentInterfaceType.swipe);
-      final int listTaskDurationMs =
-          taskDurationMs?[ExperimentInterfaceType.list] ??
-              sessionController.getTaskDurationMs(ExperimentInterfaceType.list);
+      final int swipeTaskDurationMs = await _resolveTaskDurationMs(
+        interfaceType: ExperimentInterfaceType.swipe,
+        sessionController: sessionController,
+        taskDurationMs: taskDurationMs,
+      );
+      final int listTaskDurationMs = await _resolveTaskDurationMs(
+        interfaceType: ExperimentInterfaceType.list,
+        sessionController: sessionController,
+        taskDurationMs: taskDurationMs,
+      );
 
       final directory = await getTemporaryDirectory();
       final stamp = DateTime.now().millisecondsSinceEpoch;
 
-      // 1. CSV detalii per decizie (DecisionTimeMs rămâne secundar / exploratoriu)
+      // 1. CSV detalii per decizie
       final eventsBuffer = StringBuffer();
       eventsBuffer.writeln(
-        'ParticipantID,Sequence,InterfaceType,BookID,BookTitle,PrimaryGenre,'
+        'ParticipantID,ParticipantNumber,Sequence,CounterbalanceSlot,BookSet,'
+            'InterfaceType,BookID,BookTitle,PrimaryGenre,'
             'IsMatched,IsFinalPurchaseChoice,DecisionTimeMs,Timestamp',
       );
-      for (final ev in decisionEvents) {
+      for (final ev in cleanEvents) {
         final chosenForInterface =
         ev.interfaceType == ExperimentInterfaceType.swipe
             ? swipePurchaseId
             : listPurchaseId;
         final isFinalPurchase =
             chosenForInterface != null && ev.bookId == chosenForInterface;
+        final assignedBookSet =
+        ev.interfaceType == ExperimentInterfaceType.swipe
+            ? swipeBookSet
+            : listBookSet;
 
         eventsBuffer.writeln([
           _escapeCsv(participantId),
+          participantNumber?.toString() ?? '',
           _escapeCsv(ev.sequence.name),
+          counterbalanceSlot,
+          _escapeCsv(assignedBookSet.name),
           _escapeCsv(ev.interfaceType.name),
           _escapeCsv(ev.bookId),
           _escapeCsv(ev.bookTitle),
@@ -133,13 +195,13 @@ class ExportService {
       final eventsPath =
           '${directory.path}/bookdup_events_${participantId}_$stamp.csv';
       final eventsFile = File(eventsPath);
-      await eventsFile.writeAsString(eventsBuffer.toString());
+      await _writeCsvWithBom(eventsFile, eventsBuffer.toString());
 
       // 2. CSV pereche (un rând per participant pentru t-test pereche / Wilcoxon)
-      final swipeEvents = decisionEvents
+      final swipeEvents = cleanEvents
           .where((e) => e.interfaceType == ExperimentInterfaceType.swipe)
           .toList();
-      final listEvents = decisionEvents
+      final listEvents = cleanEvents
           .where((e) => e.interfaceType == ExperimentInterfaceType.list)
           .toList();
 
@@ -152,9 +214,11 @@ class ExportService {
 
       final pairedBuffer = StringBuffer();
       pairedBuffer.writeln(
-        'ParticipantID,Sequence,CounterbalanceSlot,SwipeBookSet,'
+        'ParticipantID,ParticipantNumber,Sequence,CounterbalanceSlot,'
+            'SwipeBookSet,ListBookSet,'
             'TotalCatalogBooks,TotalMatchedBooks,'
             'SwipeMatchedCount,ListMatchedCount,'
+            'SwipeEventsCount,ListEventsCount,'
             'SwipePurchaseBookID,SwipePurchaseBookTitle,'
             'ListPurchaseBookID,ListPurchaseBookTitle,'
             'SwipeTaskDurationMs,ListTaskDurationMs,'
@@ -165,21 +229,25 @@ class ExportService {
       );
       pairedBuffer.writeln([
         _escapeCsv(participantId),
+        participantNumber?.toString() ?? '',
         _escapeCsv(sequence.name),
         counterbalanceSlot,
         _escapeCsv(swipeBookSet.name),
+        _escapeCsv(listBookSet.name),
         books.length,
         totalMatchedFromEvents,
         swipeMatchedCount,
         listMatchedCount,
+        swipeEvents.length,
+        listEvents.length,
         _escapeCsv(swipePurchaseId ?? ''),
         _escapeCsv(swipePurchaseTitle),
         _escapeCsv(listPurchaseId ?? ''),
         _escapeCsv(listPurchaseTitle),
         swipeTaskDurationMs,
         listTaskDurationMs,
-        _meanTime(swipeEvents).toStringAsFixed(2),
-        _meanTime(listEvents).toStringAsFixed(2),
+        _meanValidTime(swipeEvents).toStringAsFixed(2),
+        _meanValidTime(listEvents).toStringAsFixed(2),
         swipeScore?.choiceSatisfaction ?? '',
         listScore?.choiceSatisfaction ?? '',
         swipeScore?.rawNasaTlx.toStringAsFixed(2) ?? '',
@@ -191,7 +259,7 @@ class ExportService {
       final pairedPath =
           '${directory.path}/bookdup_paired_${participantId}_$stamp.csv';
       final pairedFile = File(pairedPath);
-      await pairedFile.writeAsString(pairedBuffer.toString());
+      await _writeCsvWithBom(pairedFile, pairedBuffer.toString());
 
       await Share.shareXFiles(
         [XFile(eventsPath), XFile(pairedPath)],
