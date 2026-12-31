@@ -23,15 +23,21 @@ class ExperimentSessionController extends ChangeNotifier {
   final Map<ExperimentInterfaceType, int> _taskDurationMs = {};
 
   final List<DecisionEventRecord> _decisionEvents = [];
+  final Set<String> _loggedDecisionKeys = <String>{};
   final Map<ExperimentInterfaceType, InterfaceQuestionnaireScore> _scores = {};
   final Map<ExperimentInterfaceType, String> _selectedPurchaseBookIds = {};
 
   String _participantId = '';
+  int? _participantNumber;
+  int? _counterbalanceSlot;
   ExperimentSequence _sequence = ExperimentSequence.swipeFirst;
   ExperimentStep _currentStep = ExperimentStep.firstInterface;
   String? _activeBookId;
+  bool _isRecordingDecision = false;
 
   String get participantId => _participantId;
+  int? get participantNumber => _participantNumber;
+  int? get counterbalanceSlot => _counterbalanceSlot;
   ExperimentSequence get sequence => _sequence;
   ExperimentStep get currentStep => _currentStep;
   String? get activeBookId => _activeBookId;
@@ -48,13 +54,10 @@ class ExperimentSessionController extends ChangeNotifier {
   Map<ExperimentInterfaceType, int> get taskDurationMs =>
       Map.unmodifiable(_taskDurationMs);
 
-  /// Returnează ID-ul cărții alese final pentru cumpărare într-o anumită interfață.
   String? getSelectedPurchaseBookId(ExperimentInterfaceType interfaceType) {
     return _selectedPurchaseBookIds[interfaceType];
   }
 
-  /// Returnează timpul total al sarcinii (ms) pentru o interfață.
-  /// Dacă cronometrul este încă pornit, întoarce durata acumulată până în prezent.
   int getTaskDurationMs(ExperimentInterfaceType interfaceType) {
     final activeStopwatch = _taskStopwatches[interfaceType];
     if (activeStopwatch != null && activeStopwatch.isRunning) {
@@ -63,7 +66,6 @@ class ExperimentSessionController extends ChangeNotifier {
     return _taskDurationMs[interfaceType] ?? 0;
   }
 
-  /// Pornește cronometrul total al sarcinii pentru o interfață (de la afișarea setului).
   void startInterfaceTaskTimer(ExperimentInterfaceType interfaceType) {
     final stopwatch = _taskStopwatches.putIfAbsent(
       interfaceType,
@@ -75,21 +77,30 @@ class ExperimentSessionController extends ChangeNotifier {
       ..start();
   }
 
-  /// Oprește și persistă în memorie timpul total al sarcinii (ms) pentru o interfață.
-  int finishInterfaceTaskTimer(ExperimentInterfaceType interfaceType) {
+  Future<int> finishInterfaceTaskTimer(
+      ExperimentInterfaceType interfaceType,
+      ) async {
     final stopwatch = _taskStopwatches[interfaceType];
     if (stopwatch != null) {
-      stopwatch.stop();
-      final elapsed = stopwatch.elapsedMilliseconds;
-      _taskDurationMs[interfaceType] = elapsed;
-      stopwatch.reset();
-      notifyListeners();
-      return elapsed;
+      if (stopwatch.isRunning) {
+        stopwatch.stop();
+        final elapsed = stopwatch.elapsedMilliseconds;
+        _taskDurationMs[interfaceType] = elapsed;
+        stopwatch.reset();
+        await ParticipantManager.setTaskDurationMs(interfaceType, elapsed);
+        notifyListeners();
+        return elapsed;
+      }
+      final cached =
+          _taskDurationMs[interfaceType] ?? stopwatch.elapsedMilliseconds;
+      if (cached > 0) {
+        await ParticipantManager.setTaskDurationMs(interfaceType, cached);
+      }
+      return cached;
     }
     return _taskDurationMs[interfaceType] ?? 0;
   }
 
-  /// Interfața activă în pasul curent al secvenței (sau null în afara ecranelor de interfață).
   ExperimentInterfaceType? get currentInterfaceType {
     switch (_currentStep) {
       case ExperimentStep.firstInterface:
@@ -107,7 +118,6 @@ class ExperimentSessionController extends ChangeNotifier {
     }
   }
 
-  /// Interfața care urmează să fie evaluată în chestionarul curent.
   ExperimentInterfaceType? get questionnaireInterfaceType {
     switch (_currentStep) {
       case ExperimentStep.firstQuestionnaire:
@@ -127,6 +137,9 @@ class ExperimentSessionController extends ChangeNotifier {
 
   Future<void> initializeSession({bool resetStep = false}) async {
     _participantId = await ParticipantManager.getOrAssignParticipantId();
+    _participantNumber = await ParticipantManager.getParticipantNumber();
+    final assignment = await ParticipantManager.ensureCounterbalanceAssignment();
+    _counterbalanceSlot = assignment.slotIndex;
     _sequence = await ParticipantManager.getExperimentSequence();
 
     _selectedPurchaseBookIds.clear();
@@ -135,6 +148,11 @@ class ExperimentSessionController extends ChangeNotifier {
       await ParticipantManager.getSelectedPurchaseBookId(type);
       if (savedBookId != null && savedBookId.isNotEmpty) {
         _selectedPurchaseBookIds[type] = savedBookId;
+      }
+
+      final savedDuration = await ParticipantManager.getTaskDurationMs(type);
+      if (savedDuration > 0 && (_taskDurationMs[type] ?? 0) == 0) {
+        _taskDurationMs[type] = savedDuration;
       }
     }
 
@@ -150,7 +168,28 @@ class ExperimentSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Salvează cartea aleasă final pentru cumpărare în interfața curentă.
+  Future<void> applyParticipantNumber(
+      int participantNumber, {
+        bool clearPurchaseSelections = false,
+        bool clearTaskDurationsOnReset = false,
+      }) async {
+    final assignment = await ParticipantManager.applyParticipantNumber(
+      participantNumber,
+      clearPurchaseSelections: clearPurchaseSelections,
+      clearTaskDurationsOnReset: clearTaskDurationsOnReset,
+    );
+    _participantNumber = participantNumber;
+    _counterbalanceSlot = assignment.slotIndex;
+    _sequence = assignment.sequence;
+    if (clearPurchaseSelections) {
+      _selectedPurchaseBookIds.clear();
+    }
+    if (clearTaskDurationsOnReset) {
+      _taskDurationMs.clear();
+    }
+    notifyListeners();
+  }
+
   Future<void> setSelectedPurchaseBook({
     required ExperimentInterfaceType interfaceType,
     required String bookId,
@@ -160,59 +199,102 @@ class ExperimentSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Pornește sau resetează cronometrul exact în momentul în care o carte devine vizibilă.
   void startDecisionTimer(String bookId) {
+    if (currentInterfaceType == null) return;
     _activeBookId = bookId;
     _decisionStopwatch
       ..reset()
       ..start();
   }
 
-  /// Oprește cronometrul, înregistrează decizia și actualizează starea locală a cărții.
-  Future<void> recordDecision({
-    required Book book,
-    required ExperimentInterfaceType interfaceType,
-    required bool isMatched,
-  }) async {
-    _decisionStopwatch.stop();
-    final int elapsedMs = _activeBookId == book.stringId
-        ? _decisionStopwatch.elapsedMilliseconds
-        : 0;
-    _decisionStopwatch.reset();
-    _activeBookId = null;
-
-    if (_participantId.isEmpty) {
-      _participantId = await ParticipantManager.getOrAssignParticipantId();
-    }
-
-    final String primaryGenre =
-    book.genres.isNotEmpty ? book.genres.first.trim() : 'Necategorizat';
-
-    book.isMatched = isMatched;
-
-    final record = DecisionEventRecord(
-      participantId: _participantId,
-      sequence: _sequence,
-      interfaceType: interfaceType,
-      bookId: book.stringId,
-      bookTitle: book.title,
-      primaryGenre: primaryGenre.isEmpty ? 'Necategorizat' : primaryGenre,
-      isMatched: isMatched,
-      decisionTimeMs: elapsedMs,
-      timestamp: DateTime.now(),
-    );
-
-    _decisionEvents.add(record);
-    await LocalBookService().markAsSwiped(book.stringId, isMatched);
-    notifyListeners();
-  }
-
-  /// Salvează scorurile NASA-TLX, SUS și satisfacția pentru o interfață și avansează pasul.
-  void submitQuestionnaireScore(InterfaceQuestionnaireScore score) {
+  void stopDecisionTimer() {
     _decisionStopwatch
       ..stop()
       ..reset();
     _activeBookId = null;
+  }
+
+  Future<void> recordDecision({
+    required Book book,
+    required ExperimentInterfaceType interfaceType,
+    required bool isMatched,
+    int minValidDecisionMs = 200,
+  }) async {
+    if (_isRecordingDecision) return;
+    if (currentInterfaceType == null || currentInterfaceType != interfaceType) {
+      return;
+    }
+
+    final bool hasValidTimer =
+        _activeBookId == book.stringId && _decisionStopwatch.isRunning;
+    if (!hasValidTimer) {
+      return;
+    }
+
+    _isRecordingDecision = true;
+    try {
+      _decisionStopwatch.stop();
+      final int elapsedMs = _decisionStopwatch.elapsedMilliseconds;
+      _decisionStopwatch.reset();
+      _activeBookId = null;
+
+      // Ignoră artefactele de tranziție/callback și tap-urile foarte rapide.
+      if (elapsedMs < minValidDecisionMs) {
+        if (kDebugMode) {
+          debugPrint(
+            '[DECISION_IGNORED] iface=${interfaceType.name} '
+                'book=${book.stringId} elapsed=${elapsedMs}ms '
+                'min=${minValidDecisionMs}ms',
+          );
+        }
+        return;
+      }
+
+      final String decisionKey = '${interfaceType.name}:${book.stringId}';
+      if (_loggedDecisionKeys.contains(decisionKey)) {
+        return;
+      }
+
+      if (_participantId.isEmpty) {
+        _participantId = await ParticipantManager.getOrAssignParticipantId();
+      }
+
+      final String primaryGenre =
+      book.genres.isNotEmpty ? book.genres.first.trim() : 'Necategorizat';
+
+      book.isMatched = isMatched;
+
+      final record = DecisionEventRecord(
+        participantId: _participantId,
+        sequence: _sequence,
+        interfaceType: interfaceType,
+        bookId: book.stringId,
+        bookTitle: book.title,
+        primaryGenre: primaryGenre.isEmpty ? 'Necategorizat' : primaryGenre,
+        isMatched: isMatched,
+        decisionTimeMs: elapsedMs,
+        timestamp: DateTime.now(),
+      );
+
+      _loggedDecisionKeys.add(decisionKey);
+      _decisionEvents.add(record);
+
+      if (kDebugMode) {
+        debugPrint(
+          '[DECISION_RECORDED] iface=${interfaceType.name} '
+              'book=${book.stringId} matched=$isMatched elapsed=${elapsedMs}ms',
+        );
+      }
+
+      await LocalBookService().markAsSwiped(book.stringId, isMatched);
+      notifyListeners();
+    } finally {
+      _isRecordingDecision = false;
+    }
+  }
+
+  void submitQuestionnaireScore(InterfaceQuestionnaireScore score) {
+    stopDecisionTimer();
 
     _scores[score.interfaceType] = score;
 
@@ -225,12 +307,20 @@ class ExperimentSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Trece de la interfața curentă la chestionarul corespunzător.
-  void completeCurrentInterface() {
-    _decisionStopwatch
-      ..stop()
-      ..reset();
-    _activeBookId = null;
+  Future<void> completeCurrentInterface() async {
+    final activeInterface = currentInterfaceType;
+    if (activeInterface != null) {
+      final sw = _taskStopwatches[activeInterface];
+      if (sw != null && sw.isRunning) {
+        sw.stop();
+        final elapsed = sw.elapsedMilliseconds;
+        _taskDurationMs[activeInterface] = elapsed;
+        sw.reset();
+        await ParticipantManager.setTaskDurationMs(activeInterface, elapsed);
+      }
+    }
+
+    stopDecisionTimer();
 
     if (_currentStep == ExperimentStep.firstInterface) {
       _currentStep = ExperimentStep.firstQuestionnaire;
@@ -241,11 +331,8 @@ class ExperimentSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Resetează datele din sesiunea curentă și match-urile locale pentru un nou test.
   Future<void> resetSessionData({bool keepSequence = true}) async {
-    _decisionStopwatch
-      ..stop()
-      ..reset();
+    stopDecisionTimer();
     for (final sw in _taskStopwatches.values) {
       sw
         ..stop()
@@ -253,13 +340,15 @@ class ExperimentSessionController extends ChangeNotifier {
     }
     _taskDurationMs.clear();
 
-    _activeBookId = null;
     _decisionEvents.clear();
+    _loggedDecisionKeys.clear();
     _scores.clear();
     _selectedPurchaseBookIds.clear();
     _currentStep = ExperimentStep.firstInterface;
+    _isRecordingDecision = false;
 
     await ParticipantManager.clearSelectedPurchaseBookIds();
+    await ParticipantManager.clearTaskDurations();
 
     if (!keepSequence) {
       _sequence = _sequence == ExperimentSequence.swipeFirst
